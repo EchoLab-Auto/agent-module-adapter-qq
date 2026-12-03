@@ -1,0 +1,46 @@
+# ============================================================
+# NapCat（QQ 协议端）容器编排——**手工部署参考**（仅 NapCat，不含 Core/Panel）
+#
+# 注意：模块默认**自己渲染**每个实例的 compose 文件
+# （`<data_dir>/napcat/<实例名>/docker-compose.yml`，随实例端口/容器名/数据目录
+# 生成，幂等；见 src/deploy.rs）。本文件只用于「宿主机 systemd 装 Core、想手工
+# 起一个固定 NapCat 容器」的场景——把 `napcat_auto_start = false` 写进
+# core.toml 的 `[instances.qq]`，然后用本文件手动管容器。
+#
+# 容器化一键部署（core+panel+napcat 三容器）请走 npm 编排：
+#   npx @echolab-auto/echo-agent up
+#
+# 手动操作（在本目录下执行）:
+#   启动:   docker compose up -d
+#   停止:   docker compose down
+#   日志:   docker compose logs -f napcat
+#
+# 首次使用:
+#   1. docker compose up -d
+#   2. 浏览器打开 http://localhost:6099 扫码登录 QQ
+#   3. （通常免配——模块启动时自动配置反向 WS；手动配置见 ./setup.sh）
+# ============================================================
+
+services:
+  napcat:
+    image: mlikiowa/napcat-docker:latest
+    container_name: napcat
+    restart: unless-stopped
+    ports:
+      - "6099:6099"    # WebUI (扫码登录用)
+      - "3000:3000"    # HTTP API
+      - "3001:3001"    # WebSocket API
+    environment:
+      - NAPCAT_UID=0
+      - NAPCAT_GID=0
+    # 让容器内能解析 host.docker.internal 指向宿主机，
+    # 否则 NapCat 无法连回宿主机的反向 WS 端口 (3131)。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - napcat_data:/app/napcat/data
+      - napcat_config:/app/napcat/config
+
+volumes:
+  napcat_data:
+  napcat_config:

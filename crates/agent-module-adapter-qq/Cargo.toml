@@ -8,8 +8,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-# 开发期：本机 path 依赖（SDK 未发布通道）；发布后切 git tag。
-echo-module-sdk = { git = "https://github.com/EchoLab-Auto/echo-fabric-arch", tag = "v0.15.0" }
+# SDK 走 git tag。tag 必须与 EchoAgentCore 根 Cargo.toml 的 echo-fabric-arch 系列
+# 完全一致——宿主与模块同进程握手时比对 PROTOCOL_NAME/PROTOCOL_VERSION，
+# 且 `Box<dyn ModuleHandler>` 不跨版本兼容。
+echo-module-sdk = { git = "https://github.com/EchoLab-Auto/echo-fabric-arch", tag = "v0.19.4" }
 echo-core = { path = "../echo-core" }
 echo-server = { path = "../echo-server" }
 tokio.workspace = true

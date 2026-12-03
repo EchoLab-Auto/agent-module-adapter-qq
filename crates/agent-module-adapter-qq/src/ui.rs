@@ -4,9 +4,9 @@
 //! 随注册下发宿主，再由 AdapterList 原样透传给 Panel 的通用渲染器——
 //! 模块只贡献 schema，渲染逻辑在 Panel（Panel UI 解耦）。
 //!
-//! 形状即契约：UI 描述符按 design/adapter-genericization/01a §2.1（3 panel /
-//! 7 类节点），`bind` 路径与状态文档形状（evidence/00-frozen-interfaces §三
-//! `cached_state`）严格一致；本模块快照测试锁定结构。
+//! 形状即契约：UI 描述符 v1 规定 3 个 panel（login / gate / owner）与 7 类节点
+//! （status / text / image / link / select / list_editor / button）；`bind` 路径
+//! 必须与 `cached_state()` 的文档形状严格一致，本模块快照测试锁定结构。
 
 use serde_json::{json, Value};
 
