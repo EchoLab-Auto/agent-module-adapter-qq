@@ -9,11 +9,17 @@ use serde_json::Value;
 
 /// 聊天平台实例的宿主自定义贡献分类。
 pub const INSTANCE_KIND: &str = "echo-agent.instance";
-/// 技能（SKILL.md 能力包）的宿主自定义贡献分类。
+/// 能力（工具 / 技能）的宿主自定义贡献分类。
 ///
-/// 与 `INSTANCE_KIND` 并列而不是嵌在实例里：技能是**模块**级能力（这个模块
-/// 带哪些操作知识），不是某个实例的运行时能力位。
-pub const SKILL_KIND: &str = "echo-agent.skill";
+/// 2026-12 起宿主只认这一个分类：一个贡献装该模块的**全部**能力（载荷是
+/// `{"capabilities": [ {"capability": "tool"|"skill", …}, … ]}`）。此前的
+/// `echo-agent.tool` / `echo-agent.skill` 两条旧分类已被宿主删除——仍发旧分类
+/// 的模块不会报错，它的能力会被忽略（宿主只记一条 warn 点名模块）。
+///
+/// 本仓**不依赖** `echo-defs`（见 workspace README：只依赖模块 SDK），所以
+/// 分类名与载荷形状在这里按线上契约手写一份；宿主侧由
+/// `echo_defs::capability` 与 `decls_from_custom` 校验。
+pub const CAPABILITY_KIND: &str = "echo-agent.capability";
 
 fn default_category() -> String {
     "module".to_string()
@@ -108,11 +114,22 @@ pub struct SkillContribution {
 
 impl SkillContribution {
     /// 编码为框架通用贡献；`name` 与载荷同名（宿主按它做键，不一致会被拒）。
+    ///
+    /// 载荷包一层 `{"capabilities": [...]}`：协议的判别键叫 `capability`，
+    /// 与宿主 `CapabilityDecl` 的 serde 形状一致。手写而不是复用定义层类型，
+    /// 理由见 [`CAPABILITY_KIND`] 的说明。
     pub fn into_custom(self) -> Contribution {
+        let mut entry = serde_json::to_value(&self).expect("skill contribution is serializable");
+        if let Some(object) = entry.as_object_mut() {
+            object.insert(
+                "capability".to_string(),
+                serde_json::Value::String("skill".to_string()),
+            );
+        }
         Contribution::Custom {
-            kind: SKILL_KIND.to_string(),
+            kind: CAPABILITY_KIND.to_string(),
             name: self.name.clone(),
-            payload: serde_json::to_value(self).expect("skill contribution is serializable"),
+            payload: serde_json::json!({ "capabilities": [entry] }),
         }
     }
 }

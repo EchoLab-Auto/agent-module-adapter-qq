@@ -93,7 +93,7 @@ mod tests {
         for contribution in custom_contributions() {
             match contribution {
                 echo_module_sdk::Contribution::Custom { kind, name, .. } => {
-                    assert_eq!(kind, "echo-agent.skill");
+                    assert_eq!(kind, "echo-agent.capability");
                     assert!(!name.is_empty());
                 }
                 other => panic!("技能必须是 Custom 贡献，得到 {other:?}"),
