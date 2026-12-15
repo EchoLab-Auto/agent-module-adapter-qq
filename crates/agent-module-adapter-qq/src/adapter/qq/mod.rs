@@ -254,55 +254,6 @@ impl QqAdapter {
                     if last_state != Some("online") {
                         tracing::info!(%user_id, %nickname, %ws_url, "NapCat online");
                     }
-                    if guarding {
-                        // 已连接：配置在线生效，不再重复 WebUI 登录/重配。
-                        // 快速登录固化（写 webui.json 的 autoLoginAccount，
-                        // 幂等）每进程至多补一次。
-                        if !ensured_quick_login {
-                            if let Ok(webui_token) = webui_token_source() {
-                                napcat
-                                    .ensure_quick_login(
-                                        &inner.config.napcat_container,
-                                        &webui_token,
-                                    )
-                                    .await;
-                                ensured_quick_login = true;
-                            }
-                        }
-                        // 断开后立即允许重配：连接期无重配记录，节流无需残留。
-                        last_dance = None;
-                    } else if last_dance.is_none_or(|t| t.elapsed() >= timing.dance_min_interval) {
-                        // 未连接：完整（重）配置 + 快速登录固化；节流防登录风暴。
-                        last_dance = Some(std::time::Instant::now());
-                        match webui_token_source() {
-                            Ok(webui_token) => {
-                                if let Err(e) = napcat
-                                    .configure_reverse_ws(&ws_url, &token, &webui_token)
-                                    .await
-                                {
-                                    tracing::warn!(
-                                        error = %e,
-                                        "NapCat auto-config failed; will retry"
-                                    );
-                                }
-                                // 「启动时自动登录」：在线时固化 autoLoginAccount
-                                // 到 webui.json；离线时尝试快速登录（失败回退扫码）。
-                                napcat
-                                    .ensure_quick_login(
-                                        &inner.config.napcat_container,
-                                        &webui_token,
-                                    )
-                                    .await;
-                                ensured_quick_login = true;
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    error = %e,
-                                    "NapCat WebUI token unavailable; will retry"
-                                );
-                            }
-                        }
-                    }
                     last_state = Some("online");
                 }
                 NapCatState::WaitingForLogin => {
@@ -316,6 +267,57 @@ impl QqAdapter {
                         tracing::info!("NapCat API is not reachable; waiting for it to start");
                     }
                     last_state = Some("unreachable");
+                }
+            }
+            if guarding {
+                // 已连接：配置在线生效，不再重复 WebUI 登录/重配。
+                // 快速登录固化（写 webui.json 的 autoLoginAccount，
+                // 幂等）每进程至多补一次。
+                if !ensured_quick_login {
+                    if let Ok(webui_token) = webui_token_source() {
+                        napcat
+                            .ensure_quick_login(&inner.config.napcat_container, &webui_token)
+                            .await;
+                        ensured_quick_login = true;
+                    }
+                }
+                // 断开后立即允许重配：连接期无重配记录，节流无需残留。
+                last_dance = None;
+            } else if last_dance.is_none_or(|t| t.elapsed() >= timing.dance_min_interval) {
+                // 未连接：完整（重）配置 + 快速登录固化；节流防登录风暴。
+                //
+                // 注意这里**不要求** `check()` 报 Online：`check()` 走 OneBot
+                // HTTP（get_login_info），而新登录的 NapCat 实例的 onebot11
+                // 网络配置可能是空的（没有 httpServer），WebUI 的 login/status
+                // 也要鉴权 → `check()` 判 Unreachable。若等 Online 才配置就
+                // 永远配不上：登录成功后适配器一直未连接、面板还停在「登录
+                // 二维码」并把它当成过期（实测 2026-12）。WebUI 的 OB11Config
+                // 接口与登录态无关，未登录也能写。
+                last_dance = Some(std::time::Instant::now());
+                match webui_token_source() {
+                    Ok(webui_token) => {
+                        if let Err(e) = napcat
+                            .configure_reverse_ws(&ws_url, &token, &webui_token)
+                            .await
+                        {
+                            tracing::warn!(
+                                error = %e,
+                                "NapCat auto-config failed; will retry"
+                            );
+                        }
+                        // 「启动时自动登录」：在线时固化 autoLoginAccount
+                        // 到 webui.json；离线时尝试快速登录（失败回退扫码）。
+                        napcat
+                            .ensure_quick_login(&inner.config.napcat_container, &webui_token)
+                            .await;
+                        ensured_quick_login = true;
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            "NapCat WebUI token unavailable; will retry"
+                        );
+                    }
                 }
             }
 
@@ -2000,9 +2002,16 @@ mod tests {
         .expect("expected WebUI request did not arrive");
     }
 
+    /// 未连接就配置反向 WS——**不要求 `check()` 报 Online**。
+    ///
+    /// 回归：新登录的 NapCat 实例 onebot11 网络配置是空的（没有 httpServer，
+    /// `get_login_info` 不可达），WebUI 的 login/status 也要鉴权 → `check()`
+    /// 一律 Unreachable；旧实现只在 Online 分支里 `configure_reverse_ws`，
+    /// 于是永远配不上：登录成功后适配器一直未连接、面板还停在「登录二维码」。
     #[tokio::test]
-    async fn configures_reverse_ws_when_login_completes_after_startup() {
+    async fn configures_reverse_ws_before_login_completes() {
         let onebot = MockServer::start().await;
+        // OneBot HTTP 报 user_id=0（未登录）——旧逻辑此时不会配置。
         mount_login_info(&onebot, 0).await;
 
         let webui = MockServer::start().await;
@@ -2019,13 +2028,7 @@ mod tests {
             Arc::new(|| Ok("webui-test-token".to_string())),
         ));
 
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        assert!(webui.received_requests().await.unwrap().is_empty());
-
-        onebot.reset().await;
-        mount_login_info(&onebot, 10001).await;
-
-        // 登录完成后应触发反向 WS 重配（登录 → GetConfig → SetConfig）。
+        // 未登录也要把反向 WS 配置写下去。
         wait_for_webui_path(&webui, "/api/OB11Config/SetConfig").await;
 
         // 守护模式（2026-10）：connected 后任务**不再退出**（降频复查）——
