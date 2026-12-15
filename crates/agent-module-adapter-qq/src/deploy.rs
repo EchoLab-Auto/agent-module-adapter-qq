@@ -96,10 +96,75 @@ fn port_free(port: u16) -> bool {
     std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
 }
 
-fn find_free(range: (u16, u16), taken: &mut std::collections::HashSet<u16>) -> Option<u16> {
+/// 端口是否落在本模块给非默认实例划的分配区间里。
+fn in_range(range: (u16, u16), port: u16) -> bool {
+    port >= range.0 && port < range.1
+}
+
+/// 端口占位文件：`<data_dir>/qq-ports/<port>`，内容是占它的实例 id。
+///
+/// 多实例是**各自独立的进程**、几乎同时 `configure`：只靠 bind 探测的话，
+/// 每个实例都看到"3140 空闲"，于是全都拿到 3140（实测 webui 三个实例都拿到
+/// 6100）。用 `create_new` 建文件是原子操作，后到的实例看到已有占位就往下扫。
+/// 占位同时是"这个端口上次就是分给我的"的凭据：跨重启沿用它，别人的不抢。
+fn claim_path(data_dir: &Path, port: u16) -> PathBuf {
+    data_dir.join("qq-ports").join(port.to_string())
+}
+
+/// 该端口上次是不是分配给了本实例（占位文件的主人是不是自己）。
+///
+/// 没有 `data_dir`（旧宿主 / 单测）→ 不做占位判定，沿用旧行为。
+fn claimed_by(data_dir: Option<&Path>, port: u16, id: &str) -> bool {
+    let Some(dir) = data_dir else {
+        return true;
+    };
+    std::fs::read_to_string(claim_path(dir, port))
+        .map(|owner| owner.trim() == id)
+        .unwrap_or(false)
+}
+
+/// 原子占位：`create_new` 只有一个实例能成功。
+///
+/// 占位文件建不了（只读盘等）→ 当作占位成功，退回旧的"只做 bind 探测"行为。
+fn claim_port(data_dir: Option<&Path>, port: u16, id: &str) -> bool {
+    let Some(dir) = data_dir else {
+        return true;
+    };
+    let path = claim_path(dir, port);
+    if let Some(parent) = path.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return true;
+        }
+    }
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(mut file) => {
+            use std::io::Write;
+            let _ = file.write_all(id.as_bytes());
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            claimed_by(Some(dir), port, id)
+        }
+        Err(_) => true,
+    }
+}
+
+fn find_free(
+    range: (u16, u16),
+    taken: &mut std::collections::HashSet<u16>,
+    id: &str,
+    data_dir: Option<&Path>,
+) -> Option<u16> {
     for port in range.0..range.1 {
         if taken.contains(&port) || !port_free(port) {
             continue;
+        }
+        if !claim_port(data_dir, port, id) {
+            continue; // 已经分给别的实例了
         }
         taken.insert(port);
         return Some(port);
@@ -109,24 +174,37 @@ fn find_free(range: (u16, u16), taken: &mut std::collections::HashSet<u16>) -> O
 
 /// 解析端口：已配置的沿用，缺失的分配。
 ///
-/// `persisted` 是本实例上次持久化的值（见 [`load_persisted_ports`]）——优先
-/// 于探测，保证跨重启稳定。默认实例（`id == DEFAULT_INSTANCE`）缺省走
-/// legacy 三元组且**不探测**。
-pub fn resolve_ports(config: &toml::Table, id: &str, persisted: Ports) -> Ports {
-    let configured = ports_from_config(config);
-    let pick = |configured: u16, persisted: u16| -> u16 {
-        if configured > 0 {
-            configured
-        } else {
-            persisted
-        }
-    };
-    let mut ports = Ports {
-        reverse_ws: pick(configured.reverse_ws, persisted.reverse_ws),
-        onebot_http: pick(configured.onebot_http, persisted.onebot_http),
-        webui: pick(configured.webui, persisted.webui),
-    };
+/// `merged` 是共享层 ⊕ 实例覆盖的合并结果，`overrides` 只有**实例级**的覆盖；
+/// `persisted` 是本实例上次持久化的值（见 [`load_persisted_ports`]）。优先级：
+///
+/// - **默认实例**（`id == DEFAULT_INSTANCE`）：配置（含共享层）> 持久化 >
+///   legacy 三元组 3131 / 3000 / 6099（**不探测**——那三个端口由既有容器持有）。
+/// - **非默认实例**：只有 `overrides` 里的显式端口才算"配置"——共享层的
+///   `[server].bind_address` / `napcat_*_url` 是**默认实例**的配置（共享层只有
+///   一个端口，不可能同时属于多个实例；此前把它当成每个实例的显式值，多个
+///   实例全去绑 3131，只有第一个起得来）> 持久化（还须落在分配区间内且是本
+///   实例占的位）> 区间内探测并占位。
+pub fn resolve_ports(
+    merged: &toml::Table,
+    overrides: &toml::Table,
+    id: &str,
+    persisted: Ports,
+    data_dir: Option<&Path>,
+) -> Ports {
     if id == DEFAULT_INSTANCE {
+        let configured = ports_from_config(merged);
+        let pick = |configured: u16, persisted: u16| -> u16 {
+            if configured > 0 {
+                configured
+            } else {
+                persisted
+            }
+        };
+        let mut ports = Ports {
+            reverse_ws: pick(configured.reverse_ws, persisted.reverse_ws),
+            onebot_http: pick(configured.onebot_http, persisted.onebot_http),
+            webui: pick(configured.webui, persisted.webui),
+        };
         if ports.reverse_ws == 0 {
             ports.reverse_ws = 3131;
         }
@@ -138,17 +216,24 @@ pub fn resolve_ports(config: &toml::Table, id: &str, persisted: Ports) -> Ports 
         }
         return ports;
     }
+    let configured = ports_from_config(overrides);
     let mut taken = std::collections::HashSet::new();
-    if ports.reverse_ws == 0 {
-        ports.reverse_ws = find_free(REVERSE_RANGE, &mut taken).unwrap_or(3140);
+    let mut pick = |configured: u16, persisted: u16, range: (u16, u16)| -> u16 {
+        if configured > 0 {
+            taken.insert(configured);
+            configured
+        } else if in_range(range, persisted) && claimed_by(data_dir, persisted, id) {
+            taken.insert(persisted);
+            persisted
+        } else {
+            find_free(range, &mut taken, id, data_dir).unwrap_or(range.0)
+        }
+    };
+    Ports {
+        reverse_ws: pick(configured.reverse_ws, persisted.reverse_ws, REVERSE_RANGE),
+        onebot_http: pick(configured.onebot_http, persisted.onebot_http, ONEBOT_RANGE),
+        webui: pick(configured.webui, persisted.webui, WEBUI_RANGE),
     }
-    if ports.onebot_http == 0 {
-        ports.onebot_http = find_free(ONEBOT_RANGE, &mut taken).unwrap_or(3010);
-    }
-    if ports.webui == 0 {
-        ports.webui = find_free(WEBUI_RANGE, &mut taken).unwrap_or(6100);
-    }
-    ports
 }
 
 /// 把派生键写进合并后的配置（实例/共享层的显式值一律优先）。
@@ -324,10 +409,20 @@ mod tests {
         );
     }
 
+    fn empty() -> toml::Table {
+        toml::Table::new()
+    }
+
+    fn temp_data_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("echo-qq-ports-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn default_instance_keeps_legacy_ports() {
-        let cfg = toml::Table::new();
-        let ports = resolve_ports(&cfg, DEFAULT_INSTANCE, Ports::default());
+        let ports = resolve_ports(&empty(), &empty(), DEFAULT_INSTANCE, Ports::default(), None);
         assert_eq!(ports.reverse_ws, 3131);
         assert_eq!(ports.onebot_http, 3000);
         assert_eq!(ports.webui, 6099);
@@ -341,21 +436,95 @@ mod tests {
             toml::Value::Table(table(&[("bind_address", "0.0.0.0:3141")])),
         );
         cfg.insert("napcat_webui_url".into(), "http://localhost:7100".into());
-        let ports = resolve_ports(&cfg, DEFAULT_INSTANCE, Ports::default());
+        let ports = resolve_ports(&cfg, &empty(), DEFAULT_INSTANCE, Ports::default(), None);
         assert_eq!(ports.reverse_ws, 3141);
         assert_eq!(ports.webui, 7100);
     }
 
     #[test]
     fn persisted_ports_are_reused_when_config_has_none() {
-        let cfg = toml::Table::new();
         let persisted = Ports {
             reverse_ws: 3150,
             onebot_http: 3050,
             webui: 6150,
         };
-        let ports = resolve_ports(&cfg, "alix", persisted.clone());
+        let ports = resolve_ports(&empty(), &empty(), "alix", persisted.clone(), None);
         assert_eq!(ports, persisted);
+    }
+
+    /// 共享层的端口是**默认实例**的：非默认实例不能把它当显式值（实测四实例
+    /// 全去绑 3131，只有第一个起得来）。
+    #[test]
+    fn shared_ports_do_not_leak_to_non_default_instances() {
+        let mut shared = toml::Table::new();
+        shared.insert(
+            "server".into(),
+            toml::Value::Table(table(&[("bind_address", "0.0.0.0:3131")])),
+        );
+        shared.insert("napcat_onebot_url".into(), "http://localhost:3000".into());
+        let ports = resolve_ports(&shared, &empty(), "EchoCode", Ports::default(), None);
+        assert!(in_range(REVERSE_RANGE, ports.reverse_ws), "{ports:?}");
+        assert!(in_range(ONEBOT_RANGE, ports.onebot_http), "{ports:?}");
+        assert!(in_range(WEBUI_RANGE, ports.webui), "{ports:?}");
+        assert_ne!(ports.reverse_ws, 3131);
+        assert_ne!(ports.onebot_http, 3000);
+    }
+
+    /// 实例级 overrides 里的端口仍算显式配置；区间外 / 别人的历史值不作数。
+    #[test]
+    fn instance_override_wins_and_stale_persisted_is_reallocated() {
+        let mut overrides = toml::Table::new();
+        overrides.insert(
+            "server".into(),
+            toml::Value::Table(table(&[("bind_address", "0.0.0.0:3160")])),
+        );
+        let ports = resolve_ports(&empty(), &overrides, "base", Ports::default(), None);
+        assert_eq!(ports.reverse_ws, 3160);
+
+        let stale = Ports {
+            reverse_ws: 3131,
+            onebot_http: 3000,
+            webui: 6100,
+        };
+        let ports = resolve_ports(&empty(), &empty(), "base", stale.clone(), None);
+        assert!(in_range(REVERSE_RANGE, ports.reverse_ws), "{ports:?}");
+        assert_ne!(ports.reverse_ws, stale.reverse_ws);
+        assert_ne!(ports.onebot_http, stale.onebot_http);
+    }
+
+    /// 同时 configure 的多个实例（各自一个进程）不许拿到同一个端口。
+    #[test]
+    fn concurrently_configured_instances_claim_distinct_ports() {
+        let dir = temp_data_dir("distinct");
+        let a = resolve_ports(&empty(), &empty(), "base", Ports::default(), Some(&dir));
+        let b = resolve_ports(&empty(), &empty(), "qq-2", Ports::default(), Some(&dir));
+        let c = resolve_ports(&empty(), &empty(), "EchoCode", Ports::default(), Some(&dir));
+        for (label, vals) in [
+            ("reverse_ws", vec![a.reverse_ws, b.reverse_ws, c.reverse_ws]),
+            (
+                "onebot_http",
+                vec![a.onebot_http, b.onebot_http, c.onebot_http],
+            ),
+            ("webui", vec![a.webui, b.webui, c.webui]),
+        ] {
+            let mut v = vals.clone();
+            v.sort();
+            v.dedup();
+            assert_eq!(v.len(), 3, "{label}: {vals:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 已占位的持久化端口跨重启沿用；别的实例不会被它挡住。
+    #[test]
+    fn claimed_persisted_ports_survive_restart() {
+        let dir = temp_data_dir("restart");
+        let first = resolve_ports(&empty(), &empty(), "base", Ports::default(), Some(&dir));
+        let again = resolve_ports(&empty(), &empty(), "base", first.clone(), Some(&dir));
+        assert_eq!(again, first);
+        let other = resolve_ports(&empty(), &empty(), "qq-2", Ports::default(), Some(&dir));
+        assert_ne!(other.reverse_ws, first.reverse_ws);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

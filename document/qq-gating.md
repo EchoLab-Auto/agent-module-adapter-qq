@@ -141,7 +141,7 @@ QQ 模块实例支持**多实例**：一个实例 = 一个 NapCat 容器 + 一�
 | --- | --- |
 | 实例 id | `instance_id`，全局唯一，即**模块实例名**与会话 `@account` 维度 |
 | 归属 | `[instances.qq.instances.<id>].persona = "<team>"` |
-| 端口 | 每实例 3 个宿主端口：反向 WS / OneBot HTTP / WebUI，**由模块分配并持久化**（写入实例 state 文件 `[deploy.ports]`；三级回退 = 配置显式值 > 上次持久化 > 探测空闲。默认实例 `qq` 缺省沿用 3131 / 3000 / 6099 且**不探测**——那三个端口由既有容器持有，宿主侧 bind 探测必然失败） |
+| 端口 | 每实例 3 个宿主端口：反向 WS / OneBot HTTP / WebUI，**由模块分配并持久化**（写入实例 state 文件 `[deploy.ports]`；三级回退 = 配置显式值 > 上次持久化 > 探测空闲。**非默认实例只认实例级 `[...instances.<id>]` 的显式值**——共享层的 `server.bind_address` / `napcat_*_url` 是默认实例的配置，不是每个实例的（此前共享层被当成每个实例的显式值，四个实例全去绑 3131，只有第一个起得来）；分配时在 `<数据目录>/qq-ports/<端口>` 建占位文件，同时 configure 的多个实例因此不会拿到同一个端口。默认实例 `qq` 缺省沿用 3131 / 3000 / 6099 且**不探测**——那三个端口由既有容器持有，宿主侧 bind 探测必然失败） |
 | 容器 | `echo-napcat-<id>`，数据以 **bind mount** 挂在 compose 文件旁（`./data/<id>` → 容器 `/app/napcat/config`、`./data/<id>-files` → `/app/napcat/files`，不是 Docker 命名卷），**compose 由模块生成**（`<数据目录>/napcat/<id>/docker-compose.yml`，幂等：内容不变不写；手改会被下次启动覆盖）。这两件事此前在 Core 的 `instance_deploy`——那是让框架持有 NapCat 部署 schema，已移交 |
 | 自动创建 | 人格启用 `echo-agent.instance.qq` 且无归属实例时自动建档（id = 人格 id，重复则 `<id>-2`…）；**默认人格（首个启用者）固定用 legacy id `qq`**，沿用共享容器/端口语义 |
 | 显示名 | 实例化：`QQ（<persona> / <实例>）`；实例名为 `qq` 时 `QQ（<persona>）`；未归属时 `QQ / OneBot`——Panel 多实例下据此区分 |
@@ -163,7 +163,8 @@ bind_address = "0.0.0.0:3140"
 
 ⚠️ **别写 `[...instances.<id>.ports]`**——模块不读那个表（Core 时代的残留写法，写了等于没写）。
 端口的真实读取路径只有三个显式键：`[server].bind_address`（反向 WS）、`napcat_onebot_url`、
-`napcat_webui_url`；三者都没配时模块才在 3140-3190 / 3010-3090 / 6100-6190 内探测分配，
+`napcat_webui_url`；**非默认实例只认写在 `[...instances.<id>]` 里（实例级）的那份**，
+共享层的值算默认实例的。三者都没配时模块才在 3140-3190 / 3010-3090 / 6100-6190 内探测分配，
 并把结果持久化到**实例 state 文件**的 `[deploy.ports]`（跨重启稳定，不是手改入口）。
 
 **legacy 单实例（未配置任何 `[...instances]` 段）**：实例 id 为 `qq`、归属首个启用

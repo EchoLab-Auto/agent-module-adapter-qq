@@ -305,8 +305,16 @@ impl ModuleHandler for QqModule {
                 .as_ref()
                 .map(crate::deploy::load_persisted_ports)
                 .unwrap_or_default();
-            let ports = crate::deploy::resolve_ports(&merged, &parsed.name, persisted);
             let data_dir = parsed.data_dir.as_ref().map(std::path::PathBuf::from);
+            // 非默认实例只认 `overrides` 里的显式端口（共享层的端口是默认实例的）；
+            // `data_dir` 用于多实例之间的端口占位（同时 configure 也不会撞）。
+            let ports = crate::deploy::resolve_ports(
+                &merged,
+                overrides,
+                &parsed.name,
+                persisted,
+                data_dir.as_deref(),
+            );
             crate::deploy::derive(
                 &mut merged,
                 overrides,
