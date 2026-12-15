@@ -1,1 +1,4 @@
 /target
+
+/panel-ui/node_modules/
+/panel-ui/dist/

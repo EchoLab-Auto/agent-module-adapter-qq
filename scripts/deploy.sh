@@ -56,8 +56,9 @@ usage() {
 
   --no-build        跳过 cargo 构建，直接部署已有产物（配合 --binary 使用）
   --binary <path>   构建产物路径（缺省 <仓库>/target/release/agent-module-adapter-qq）
-  --target <path>   模块安装路径（缺省读 core.toml 的 [adapters.qq.module] command，
-                    兜底 ~/.local/libexec/echo-agent-core/modules/agent-module-adapter-qq/agent-module-adapter-qq）
+  --target <path>   模块安装路径（缺省读 core.toml 的 [instances.qq.module] command，
+                    旧段名 [adapters.qq.module] 同样认；兜底
+                    ~/.local/libexec/echo-agent-core/modules/agent-module-adapter-qq/agent-module-adapter-qq）
   --no-restart      仅替换二进制，不重启 Core（下次 Core 启动后生效）
   --rollback        回滚：以 <target>.rollback 覆盖安装并（默认）重启 Core
   --check           只读健康检查（安装状态 / Core / 模块进程 / QQ 连接）
@@ -104,7 +105,10 @@ try:
         data = tomllib.load(fh)
 except Exception:
     raise SystemExit(1)
-qq = data.get("adapters", {}).get("qq", {})
+# 新段名 `[instances.qq]` 优先；旧配置的 `[adapters.qq]` 继续认（别名兼容）。
+qq = data.get("instances", {}).get("qq")
+if not isinstance(qq, dict):
+    qq = data.get("adapters", {}).get("qq", {})
 module = qq.get("module", {}) if isinstance(qq, dict) else {}
 value = module.get("command", "") if isinstance(module, dict) else ""
 if isinstance(value, str):
@@ -113,9 +117,9 @@ PY
             )
         fi
         if [[ -z $cmd ]]; then
-            # awk 兜底：仅识别 [adapters.qq.module] 段内的 command = …
+            # awk 兜底：只认 [instances.qq.module] / 旧名 [adapters.qq.module] 段内的 command = …
             cmd=$(awk '
-                /^\[adapters\.qq\.module\]/ { f = 1; next }
+                /^\[(instances|adapters)\.qq\.module\]/ { f = 1; next }
                 /^\[/ { f = 0 }
                 f && /^[[:space:]]*command[[:space:]]*=/ {
                     sub(/^[^=]*=/, ""); print; exit
@@ -264,9 +268,9 @@ qq_connected() {
         | grep -qE ':(3131|31[4-9][0-9]|3[2-3][0-9][0-9])\b'
 }
 
-qq_enabled() { # 语义与 update.sh 一致：配置存在且未写 enabled=true ⇒ 视为关闭
+qq_enabled() { # 配置存在且未写 enabled=true ⇒ 视为关闭；[instances.qq] 与旧名 [adapters.qq] 都认
     if [[ -f $CORE_CONFIG ]] && ! awk '
-        /^\[adapters\.qq\]/{f=1;next}
+        /^\[(instances|adapters)\.qq\]/{f=1;next}
         /^\[/{f=0}
         f && /^enabled[[:space:]]*=/ {gsub(/[[:space:]]/,""); if ($0=="enabled=true") found=1}
         END{exit !found}' "$CORE_CONFIG"; then

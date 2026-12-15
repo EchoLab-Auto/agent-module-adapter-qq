@@ -133,3 +133,61 @@ impl SkillContribution {
         }
     }
 }
+
+/// 面板 UI 扩展的宿主自定义贡献分类（宿主 `echo_defs::panel_ui::PANEL_UI_CONTRIBUTION_KIND` 的镜像）。
+///
+/// 进程外模块拿不到宿主 `Ctx` 里的 `PanelUiRegistrar`，只能经框架的
+/// `Contribution::Custom` 上报；宿主在 `panel_ui::register_external_contributions`
+/// 里认领 `custom_kind == "panel_ui"` 的贡献（其余分类原样忽略）。
+pub const PANEL_UI_KIND: &str = "panel_ui";
+
+/// 本模块面板 UI 扩展的固定 id（`Contribution::Custom.name`）。
+///
+/// 与 `panel-extensions/<id>/index.js` 的 `<id>` 同值（= 包 id `echo-agent.instance.qq`）。
+/// **多实例共用同一个 id / bundle**：UI 是按平台一份的通用界面（数据源仍是
+/// 实例描述符 `ui`），不是每实例一份——同 id 的重复贡献由宿主去重 / 同名覆盖。
+pub const PANEL_UI_EXTENSION_ID: &str = "echo-agent.instance.qq";
+
+/// 面板 UI bundle 的**站点相对路径**（`panel-extensions/<扩展 id>/index.js`）。
+///
+/// 固定路径、不带 hash：面板按它 `import()`，名字一变已构建的扩展立刻失联。
+pub const PANEL_UI_BUNDLE: &str = "panel-extensions/echo-agent.instance.qq/index.js";
+
+/// 面板 UI SDK 契约版本（宿主 `echo_defs::panel_ui::PANEL_UI_SDK_VERSION` 的镜像）。
+///
+/// 面板加载前逐字比对，不符即拒绝——没有「尽量兼容」。
+pub const PANEL_UI_SDK_VERSION: &str = "1";
+
+/// 面板 UI 贡献的展示名（面板设置页 / 诊断页「已加载的 UI 模块」列表用）。
+pub const PANEL_UI_DISPLAY_NAME: &str = "QQ 实例";
+
+/// 本模块的面板 UI 贡献（宿主 `panel_ui` 契约的线上形状）。
+///
+/// ```json
+/// { "custom_kind": "panel_ui",
+///   "name": "echo-agent.instance.qq",
+///   "payload": { "name": "QQ 实例",
+///                "bundle": "panel-extensions/echo-agent.instance.qq/index.js",
+///                "sdk_version": "1" } }
+/// ```
+///
+/// - `Custom.name` 承载**扩展 id**——宿主 `PanelUiContribution::from_payload(&name, &payload)`
+///   就是这么读的（id 不在 payload 里重复一份）；
+/// - `payload` 的键与 `echo_defs::panel_ui::PanelUiContribution::to_payload` 一致：
+///   `name` / `bundle` / `sdk_version`。
+///
+/// 宿主按 `panel_ui.rs::validate` 校验：id 非空、不含空白与 `/`、≤128 字节；
+/// bundle 非空、站点相对（不含 `://`、不以 `/` 开头、不含 `..`）；sdk_version 非空。
+/// 写错任一项 → 宿主只记一条 warn，面板上这个入口静默消失——所以这组常量由
+/// 测试逐条对照宿主规则锁住（见 `module.rs` tests）。
+pub fn panel_ui_contribution() -> Contribution {
+    Contribution::Custom {
+        kind: PANEL_UI_KIND.to_string(),
+        name: PANEL_UI_EXTENSION_ID.to_string(),
+        payload: serde_json::json!({
+            "name": PANEL_UI_DISPLAY_NAME,
+            "bundle": PANEL_UI_BUNDLE,
+            "sdk_version": PANEL_UI_SDK_VERSION,
+        }),
+    }
+}

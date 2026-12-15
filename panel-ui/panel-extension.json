@@ -1,0 +1,4 @@
+{
+  "id": "echo-agent.instance.qq",
+  "entry": "./index.ts"
+}

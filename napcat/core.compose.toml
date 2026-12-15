@@ -1,0 +1,36 @@
+# 合入 core.toml，并在对应人格的模块白名单中允许 echo-agent.instance.qq。
+[adapters.qq]
+enabled = true
+# QQ 适配器是**进程外模块**，二进制需自行装入派生镜像（`echo-adapter-qq`，在 PATH 里）。
+# 平台名派生即可，**不需要写 [adapters.qq.module].command**；只有想用自定义
+# 构建的适配器时才显式指定路径，例如：
+#   [adapters.qq.module]
+#   command = "/opt/my-adapter/echo-adapter-qq"
+# NapCat 容器由 compose 管理（见 docker-compose.yml 的 napcat 服务）
+napcat_auto_start = false
+napcat_auto_stop = false
+# 容器名（与 compose 的 container_name 一致；QR 取图 / 文件桥接用）
+napcat_container = "napcat"
+# NapCat 侧看到的 Core 地址（compose 服务名；反向 WS 与文件桥都用它）
+napcat_host = "core"
+# Core 侧访问 NapCat（compose 服务名 + 容器内端口）
+napcat_onebot_url = "http://napcat:3000"
+napcat_webui_url = "http://napcat:6099"
+owner_qq = 0
+command_prefix = "/"
+
+[adapters.qq.server]
+bind_address = "0.0.0.0:3131"
+access_token = ""
+heartbeat_interval = 30
+
+[adapters.qq.trigger]
+dm_auto_reply = true
+group_at_reply = true
+
+[adapters.qq.files]
+# 接收文件保存目录（/data 为 compose 的持久卷挂载点）
+dir = "/data/downloads"
+max_mb = 100
+accept_group_upload = true
+accept_private_file = true

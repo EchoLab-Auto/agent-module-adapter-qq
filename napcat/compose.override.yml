@@ -1,0 +1,21 @@
+# 与 echo-agent init 生成的 docker-compose.yml 配合，需先安装适配器与面板扩展。
+services:
+  napcat:
+    image: mlikiowa/napcat-docker:latest
+    # 容器名与 config/core.toml 的 [adapters.qq] napcat_container 对应，改动需同步。
+    container_name: napcat
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6099:6099"     # NapCat WebUI（首次扫码登录 QQ）
+    environment:
+      - NAPCAT_UID=0
+      - NAPCAT_GID=0
+    volumes:
+      - napcat-data:/app/napcat/data
+      - napcat-config:/app/napcat/config
+    networks:
+      - echo-agent
+
+volumes:
+  napcat-data:
+  napcat-config:

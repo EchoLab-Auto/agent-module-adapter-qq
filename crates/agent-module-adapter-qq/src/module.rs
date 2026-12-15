@@ -352,10 +352,16 @@ impl ModuleHandler for QqModule {
     }
 
     fn contributions(&self) -> Vec<Contribution> {
-        // 实例 + 技能：技能是**模块**级能力（这个平台的操作知识），不是实例
-        // 的运行时能力位，因此与实例贡献并列上报。
+        // 实例 + 技能 + 面板 UI：
+        // - 实例贡献携带 UI 描述符（`ui`）——模块 UI 自身的数据源；
+        // - 技能是**模块**级能力（这个平台的操作知识），不是实例的运行时
+        //   能力位，因此与实例贡献并列上报；
+        // - 面板 UI 贡献（`panel_ui` 分类）把本模块的前端 bundle 登记给宿主，
+        //   面板启动时按 `echo-agent.panel-ui.list` 拿清单再运行期 `import()`。
+        //   id 固定 `echo-agent.instance.qq`：同平台多实例共用一份 UI，宿主去重。
         let mut contributions = vec![self.instance().into_custom()];
         contributions.extend(crate::skills::custom_contributions());
+        contributions.push(crate::module_contract::panel_ui_contribution());
         contributions
     }
 
@@ -906,6 +912,33 @@ mod tests {
                             && caps.login,
                         "all qq capabilities expected: {caps:?}"
                     );
+                    // 面板 UI 贡献：握手 Register 里必须带上（id / bundle 固定）。
+                    let panel_ui: Vec<&Contribution> = register
+                        .contributions
+                        .iter()
+                        .filter(|c| {
+                            matches!(c, Contribution::Custom { kind, .. }
+                                if kind == crate::module_contract::PANEL_UI_KIND)
+                        })
+                        .collect();
+                    assert_eq!(
+                        panel_ui.len(),
+                        1,
+                        "恰好一条面板 UI 贡献：{:?}",
+                        register.contributions
+                    );
+                    let Contribution::Custom { name, payload, .. } = panel_ui[0] else {
+                        unreachable!("filtered to Custom")
+                    };
+                    assert_eq!(name, crate::module_contract::PANEL_UI_EXTENSION_ID);
+                    assert_eq!(
+                        payload["bundle"],
+                        json!(crate::module_contract::PANEL_UI_BUNDLE)
+                    );
+                    assert_eq!(
+                        payload["sdk_version"],
+                        json!(crate::module_contract::PANEL_UI_SDK_VERSION)
+                    );
                 }
                 other => panic!("expected Register, got {other:?}"),
             }
@@ -1386,6 +1419,148 @@ mod tests {
             .config_schema
             .expect("config schema registered");
         assert_eq!(schema["required"], json!(["bind_address"]));
+    }
+
+    /// 宿主 `panel_ui.rs::validate` 的镜像（只抄规则，不改语义）。
+    ///
+    /// Core 拒绝坏贡献时只记一条 warn，面板上这个入口静默消失——所以要在
+    /// 本仓用同一份规则把常量和线上形状钉住（契约漂移在 CI 里红，而不是在
+    /// 用户浏览器里白屏）。
+    fn core_panel_ui_validate(id: &str, bundle: &str, sdk_version: &str) -> Result<(), String> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err("id 不能为空".into());
+        }
+        if id.len() > 128 {
+            return Err("id 过长".into());
+        }
+        if id.chars().any(|c| c.is_whitespace() || c == '/') {
+            return Err("id 不能含空白或 `/`".into());
+        }
+        let bundle = bundle.trim();
+        if bundle.is_empty() {
+            return Err("bundle 不能为空".into());
+        }
+        if bundle.contains("://") || bundle.starts_with("//") {
+            return Err("bundle 必须是站点相对路径".into());
+        }
+        if bundle.starts_with('/') {
+            return Err("bundle 不能以 `/` 开头".into());
+        }
+        if bundle.split('/').any(|segment| segment == "..") {
+            return Err("bundle 不能含 `..`".into());
+        }
+        if sdk_version.trim().is_empty() {
+            return Err("缺 sdk_version".into());
+        }
+        Ok(())
+    }
+
+    /// 面板 UI 贡献：`Contribution::Custom { custom_kind: "panel_ui" }`，
+    /// `Custom.name` 即扩展 id（固定 `echo-agent.instance.qq`），payload 形状
+    /// 与 Core `PanelUiContribution::from_payload` 读的键一致
+    /// （`name` / `bundle` / `sdk_version`）。
+    ///
+    /// 契约源：Core `source/modules/core/src/panel_ui.rs::register_external_contributions`。
+    #[tokio::test]
+    async fn panel_ui_contribution_matches_core_contract() {
+        use crate::module_contract::{
+            PANEL_UI_BUNDLE, PANEL_UI_DISPLAY_NAME, PANEL_UI_EXTENSION_ID, PANEL_UI_KIND,
+            PANEL_UI_SDK_VERSION,
+        };
+
+        let module = QqModule::new();
+        module
+            .configure(json!({"name": "qq-ui"}))
+            .await
+            .expect("configure ok");
+
+        let contributions = module.contributions();
+        let panel_ui: Vec<&Contribution> = contributions
+            .iter()
+            .filter(|c| matches!(c, Contribution::Custom { kind, .. } if kind == PANEL_UI_KIND))
+            .collect();
+        assert_eq!(panel_ui.len(), 1, "必须恰好一条 panel_ui 贡献");
+        let Contribution::Custom {
+            kind,
+            name,
+            payload,
+        } = panel_ui[0]
+        else {
+            unreachable!("filtered to Custom")
+        };
+
+        // id 固定（= 包 id，也是 bundle 目录名）；多实例同 id 供宿主去重。
+        assert_eq!(kind, "panel_ui");
+        assert_eq!(name, "echo-agent.instance.qq");
+        assert_eq!(name, PANEL_UI_EXTENSION_ID);
+
+        // 线上形状：Core `PanelUiContribution::from_payload(&name, &payload)` 读的键。
+        assert_eq!(payload["bundle"], json!(PANEL_UI_BUNDLE));
+        assert_eq!(payload["sdk_version"], json!(PANEL_UI_SDK_VERSION));
+        assert_eq!(payload["sdk_version"], json!("1"), "SDK 版本是跨仓冻结契约");
+        assert_eq!(payload["name"], json!(PANEL_UI_DISPLAY_NAME));
+        assert!(
+            !payload["name"].as_str().unwrap_or_default().is_empty(),
+            "展示名不能为空"
+        );
+        assert_eq!(
+            payload.as_object().map(|m| m.len()),
+            Some(3),
+            "payload 只带 name/bundle/sdk_version 三个键（id 在 Custom.name 上）"
+        );
+
+        // 过一遍 Core 的校验规则：任一条不过 → 宿主静默丢贡献。
+        core_panel_ui_validate(
+            name,
+            payload["bundle"].as_str().unwrap_or_default(),
+            payload["sdk_version"].as_str().unwrap_or_default(),
+        )
+        .expect("panel_ui 贡献必须通过 Core validate");
+
+        // bundle 路径 = panel-extensions/<id>/index.js（面板的固定约定）。
+        assert_eq!(
+            PANEL_UI_BUNDLE,
+            format!("panel-extensions/{PANEL_UI_EXTENSION_ID}/index.js")
+        );
+
+        // 实例描述符（UI 数据源）仍在：面板 UI 只是加载器，形状还是那份。
+        let instance = module.instance();
+        assert!(instance.ui.is_some(), "instance 描述符必须继续携带 ui");
+    }
+
+    /// 多实例（每实例一个模块进程）发出的 panel_ui 贡献**完全相同**：
+    /// 固定 id / bundle / sdk_version —— 宿主按 id 去重成一份，不会出现
+    /// 「每个实例各注册一个界面」。
+    #[tokio::test]
+    async fn panel_ui_contribution_is_identical_across_instances() {
+        use crate::module_contract::PANEL_UI_KIND;
+
+        let mut seen: Vec<(String, Value)> = Vec::new();
+        for (name, persona) in [("qq", "alix"), ("qq-2", "Alice"), ("EchoCode", "EchoCode")] {
+            let module = QqModule::new();
+            module
+                .configure(json!({"name": name, "persona": persona}))
+                .await
+                .expect("configure ok");
+            let contribution = module
+                .contributions()
+                .into_iter()
+                .find(|c| matches!(c, Contribution::Custom { kind, .. } if kind == PANEL_UI_KIND))
+                .expect("panel_ui 贡献缺失");
+            let Contribution::Custom {
+                name: id, payload, ..
+            } = contribution
+            else {
+                unreachable!()
+            };
+            seen.push((id, payload));
+        }
+        assert_eq!(seen.len(), 3);
+        for (id, payload) in &seen {
+            assert_eq!(id, "echo-agent.instance.qq", "id 必须跨实例固定");
+            assert_eq!(payload, &seen[0].1, "payload 必须跨实例完全相同");
+        }
     }
 
     /// `get_state`（custom op，01a §1.3）：`qq-test:custom {method:"get_state"}`
