@@ -81,7 +81,7 @@ ECHO_LOG=debug ./target/debug/agent-module-adapter-qq   # 手动调试（日志�
 ```
 
 `echo-module-sdk` 来自独立框架仓 [echo-fabric-arch](https://github.com/EchoLab-Auto/echo-fabric-arch)，
-按 tag 钉住（当前 `tag = "v0.19.4"`，**必须与 EchoAgentCore 根 `Cargo.toml`
+按 tag 钉住（当前 `tag = "v0.20.0"`，**必须与 EchoAgentCore 根 `Cargo.toml`
 的 echo-fabric-arch 系列一致**），`Cargo.lock` 进一步钉死 rev。升级 SDK 只需改这一行 tag。
 `sdk` 已 re-export `echo_module_api`，本仓不需要单独声明协议 crate。
 
