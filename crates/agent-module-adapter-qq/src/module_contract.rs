@@ -57,6 +57,10 @@ pub struct InstanceCapabilities {
     pub gating: bool,
     #[serde(default)]
     pub login: bool,
+    /// 方法 → 能力位名（如 `{"set_gate_mode": "gating"}`）：宿主按它门控，
+    /// 不认识具体方法名。未声明的方法不受能力位门控。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub method_capabilities: std::collections::BTreeMap<String, String>,
 }
 
 /// 模块实例的自定义贡献载荷。
@@ -75,6 +79,12 @@ pub struct InstanceContribution {
     pub session_labels: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ToolContribution>,
+    /// 跨实例共享写入的方法名（宿主在写成功后对同平台其它实例对齐一次）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_write_methods: Vec<String>,
+    /// 工具参数里承载本机文件路径的键（出站闸门按它查敏感目录）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outbound_file_keys: Vec<String>,
 }
 
 impl InstanceContribution {

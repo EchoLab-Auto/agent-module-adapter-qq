@@ -248,6 +248,23 @@ impl QqModule {
                 friends: true,
                 gating: true,
                 login: true,
+                // 方法 → 能力位：宿主只查表门控，不认识任何 QQ 方法名。
+                method_capabilities: [
+                    ("set_gate_mode", "gating"),
+                    ("get_gate_mode", "gating"),
+                    ("update_allowlist", "gating"),
+                    ("update_denylist", "gating"),
+                    ("get_filter_config", "gating"),
+                    ("set_owner", "gating"),
+                    ("get_owner", "gating"),
+                    ("login_status", "login"),
+                    ("login_qrcode", "login"),
+                    ("get_groups", "groups"),
+                    ("get_friends", "friends"),
+                ]
+                .into_iter()
+                .map(|(method, capability)| (method.to_string(), capability.to_string()))
+                .collect(),
             },
             // 模块静态元数据（泛化 P1）：UI 描述符 / 会话标签 / 配置 Schema
             // ——宿主 AdapterList 原样透传给 Panel 通用渲染器（01a §2）。
@@ -256,6 +273,23 @@ impl QqModule {
             session_labels: Some(ui::session_labels()),
             // 工具声明（平台语义在此；宿主 Core 不认识任何工具名）。
             tools: crate::tools::contributions(),
+            // 跨实例共享的写方法：这些方法写的是共享段（同平台各实例一致），
+            // 宿主调用后对同平台其它实例对齐一次。
+            shared_write_methods: [
+                "set_gate_mode",
+                "update_allowlist",
+                "update_denylist",
+                "set_owner",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+            // 出站闸门要查敏感目录的文件参数键：工具声明里承载本机文件路径的
+            // 那几个参数名（宿主不写死）。
+            outbound_file_keys: ["file_path", "file", "image"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
         }
     }
 
