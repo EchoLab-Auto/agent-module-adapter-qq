@@ -6,10 +6,10 @@ registerPanelExtension(definePanelExtension({
   id: MODULE_ID,
   instancePlatform: 'qq',
   entries: [{
-    id: 'manage', label: 'QQ', title: 'QQ 账号管理', icon: 'message',
+    id: 'manage', label: 'QQ适配器', title: 'QQ 适配器', icon: 'message',
     when: ({ teamId, core }) => visibleAccounts(teamId, core).length > 0,
   }],
-  overlays: [{ id: 'manage', label: 'QQ 账号管理', component: QqOverlay }],
+  overlays: [{ id: 'manage', label: 'QQ 适配器', component: QqOverlay }],
   hooks: {
     toolPresentation({ name }) {
       if (!moduleMounted(state, MODULE_ID) || !teamModuleEnabled(activeTeam(state), MODULE_ID)) return null;
